@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <!--
+    Política de seguridad: hace comprobable la promesa de privacidad.
+    La única conexión de datos permitida es con AutoFirma en este mismo equipo
+    (wss://127.0.0.1). El navegador bloquea cualquier otro envío.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' blob: data:; font-src data:; connect-src wss://127.0.0.1:*; frame-src afirma:; base-uri 'none'; form-action 'none'">
+
+  <title>firmar-pdf: firma un PDF con tu certificado digital</title>
+  <meta name="description" content="Firma documentos PDF con tu certificado digital y AutoFirma. Marca dónde va el sello, firma y descarga. El archivo se procesa en tu navegador y no se sube a ningún servidor.">
+  <meta name="theme-color" content="#e8ede9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141a17" media="(prefers-color-scheme: dark)">
+  <meta property="og:title" content="firmar-pdf: firma un PDF con tu certificado digital">
+  <meta property="og:description" content="Marca dónde va el sello, firma con AutoFirma y descarga. Tu documento no se sube a ningún servidor.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 2h14l6 6v22H6z' fill='%23fff' stroke='%2317231f' stroke-width='2'/%3E%3Cpath d='M10 19h12v7H10z' fill='%231d3fb8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-view="empty">
+  <a class="skip-link" href="#firmar">Ir a la herramienta de firma</a>
+
+  <header class="site-header">
+    <a class="brand" href="#firmar">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path class="brand-sheet" d="M6 2h14l6 6v22H6z"/><path class="brand-seal" d="M10 19h12v7H10z"/></svg>
+      firmar-pdf
+    </a>
+    <nav aria-label="Secciones">
+      <a href="#recorrido">Privacidad</a>
+      <a href="#ayuda">Ayuda</a>
+    </nav>
+  </header>
+
+  <main id="firmar" tabindex="-1">
+    <noscript><p class="banner">Esta página necesita JavaScript para abrir y firmar el PDF. Actívalo en tu navegador y vuelve a cargarla.</p></noscript>
+    <div id="environmentBanner" class="banner" role="alert" hidden></div>
+
+    <div class="workbench">
+      <!-- ============ Mesa: visor del documento ============ -->
+      <section class="viewer" aria-label="Documento">
+        <div id="viewerBar" class="viewer-bar" hidden>
+          <div class="bar-group" role="group" aria-label="Páginas">
+            <button id="prevPage" class="icon-button" type="button" aria-label="Página anterior">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"/></svg>
+            </button>
+            <label class="page-field"><span class="visually-hidden">Ir a la página</span>
+              <input id="pageInput" type="number" min="1" value="1" inputmode="numeric">
+            </label>
+            <span id="pageTotal" class="page-total">de 1</span>
+            <button id="nextPage" class="icon-button" type="button" aria-label="Página siguiente">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4 6 6-6 6"/></svg>
+            </button>
+          </div>
+          <div class="bar-group" role="group" aria-label="Zoom">
+            <button id="zoomOut" class="icon-button" type="button" aria-label="Reducir">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
+            </button>
+            <output id="zoomLevel" class="zoom-level" aria-live="off">100 %</output>
+            <button id="zoomIn" class="icon-button" type="button" aria-label="Ampliar">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12"/></svg>
+            </button>
+            <button id="zoomFit" class="text-button" type="button">Página entera</button>
+          </div>
+        </div>
+
+        <div class="bench">
+          <span class="ruler-corner" aria-hidden="true">mm</span>
+          <canvas id="rulerX" class="ruler ruler-x" aria-hidden="true"></canvas>
+          <canvas id="rulerY" class="ruler ruler-y" aria-hidden="true"></canvas>
+
+          <div id="desk" class="desk">
+            <div id="dropzone" class="dropzone">
+              <p class="dropzone-title">Suelta aquí tu PDF</p>
+              <label class="button primary" for="pdfInput">Elegir PDF</label>
+              <p class="dropzone-note">Un archivo PDF de hasta 50 MB</p>
+              <button id="openSample" class="text-button" type="button">Probar con un documento de ejemplo</button>
+              <p id="openError" class="field-error" role="alert" hidden></p>
+            </div>
+
+            <div id="sheet" class="sheet" hidden>
+              <div id="canvasHost" class="canvas-host" role="img" aria-label="Vista previa de la página"></div>
+              <div id="overlay" class="overlay"></div>
+            </div>
+          </div>
+        </div>
+        <input id="pdfInput" class="visually-hidden" type="file" accept="application/pdf,.pdf">
+      </section>
+
+      <!-- ============ Panel: pasos ============ -->
+      <section class="panel" aria-label="Pasos para firmar">
+        <ol class="steps" aria-label="Progreso">
+          <li data-step="1" aria-current="step">Abrir</li>
+          <li data-step="2">Colocar</li>
+          <li data-step="3">Firmar y descargar</li>
+        </ol>
+
+        <div id="intro" class="intro">
+          <h1>Firma un PDF con tu certificado digital</h1>
+          <p class="lead">Abre el documento, marca dónde va el sello y firma con AutoFirma. Después descargas el PDF ya firmado.</p>
+          <h2 class="minor-title">Antes de empezar necesitas</h2>
+          <ul class="needs">
+            <li><strong>AutoFirma instalada</strong> en este ordenador. <a href="https://firmaelectronica.gob.es/descargas" target="_blank" rel="noopener noreferrer">Descargarla del portal oficial</a></li>
+            <li><strong>Un certificado digital</strong>, como el de la FNMT, o tu DNI electrónico con lector.</li>
+          </ul>
+        </div>
+
+        <div id="workflow" class="workflow" hidden>
+          <div class="document-row">
+            <div class="document-text">
+              <h2 id="docName" class="document-name">documento.pdf</h2>
+              <p id="docMeta" class="hint"></p>
+            </div>
+            <label id="changeDoc" class="button secondary small" for="pdfInput">Cambiar</label>
+          </div>
+          <p id="changeError" class="field-error" role="alert" hidden></p>
+
+          <fieldset id="settings" class="settings">
+            <legend class="visually-hidden">Configuración de la firma</legend>
+
+            <div class="segmented" role="radiogroup" aria-label="Tipo de firma">
+              <label><input type="radio" name="mode" value="visible" checked><span>Con sello visible</span></label>
+              <label><input type="radio" name="mode" value="invisible"><span>Invisible</span></label>
+            </div>
+            <p id="modeHint" class="hint"></p>
+
+            <div id="placement" class="placement">
+              <p id="placementText" class="placement-text"></p>
+              <div class="button-row">
+                <button id="placeEnd" class="button secondary small" type="button">Ponerlo al pie de la última página</button>
+                <button id="goToSeal" class="button secondary small" type="button" hidden>Ver el sello</button>
+                <button id="moveSealHere" class="button secondary small" type="button" hidden>Traerlo a esta página</button>
+              </div>
+
+              <details id="exact" class="exact" hidden>
+                <summary>Posición exacta en milímetros</summary>
+                <div class="exact-grid">
+                  <label>Desde la izquierda<input id="mmX" type="number" min="0" step="1"></label>
+                  <label>Desde arriba<input id="mmY" type="number" min="0" step="1"></label>
+                  <label>Ancho<input id="mmW" type="number" min="22" step="1"></label>
+                  <label>Alto<input id="mmH" type="number" min="9" step="1"></label>
+                </div>
+              </details>
+            </div>
+
+            <div class="field">
+              <label for="reason">Motivo <span class="optional">opcional</span></label>
+              <input id="reason" type="text" maxlength="120" autocomplete="off" placeholder="Conforme con el contrato">
+            </div>
+            <div class="field">
+              <label for="place">Lugar <span class="optional">opcional</span></label>
+              <input id="place" type="text" maxlength="80" autocomplete="off" placeholder="Valencia">
+            </div>
+            <div id="sealTextField" class="field">
+              <label for="sealText">Texto del sello</label>
+              <textarea id="sealText" rows="3" maxlength="300" aria-describedby="sealTextHint sealFit"></textarea>
+              <p id="sealTextHint" class="hint">AutoFirma sustituye <code>{nombre}</code>, <code>{fecha}</code> y <code>{hora}</code> por los datos reales al firmar. El motivo y el lugar se añaden debajo.</p>
+              <p id="sealFit" class="field-error" role="status" hidden></p>
+            </div>
+          </fieldset>
+
+          <div class="sign-area">
+            <button id="signButton" class="button primary large" type="button">Firmar con AutoFirma</button>
+            <p class="privacy-note">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 9h10v8H5zM7 9V6.5a3 3 0 0 1 6 0V9"/></svg>
+              El documento se procesa solo en este navegador. El PIN lo escribes en AutoFirma, nunca aquí.
+            </p>
+
+            <div id="status" class="status" data-tone="neutral" hidden>
+              <div role="status" aria-live="polite">
+                <h3 id="statusTitle"></h3>
+                <p id="statusText"></p>
+              </div>
+              <p id="statusDetail" class="status-detail" hidden></p>
+              <div id="statusActions" class="button-row"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============ Recorrido del documento ============ -->
+    <section id="recorrido" class="journey" aria-labelledby="journeyTitle">
+      <div class="journey-stage">
+        <div class="journey-copy">
+          <h2 id="journeyTitle">Tu PDF hace un viaje corto y no sale de tu ordenador</h2>
+          <ol class="beats">
+            <li class="is-active"><h3>El navegador lo abre</h3><p>Lee el archivo desde tu disco y lo guarda en memoria. Al cerrar la pestaña desaparece.</p></li>
+            <li><h3>Tú marcas el sitio del sello</h3><p>La página mide el recuadro y lo convierte a la posición exacta dentro del PDF.</p></li>
+            <li><h3>AutoFirma lo firma</h3><p>Recibe una copia por una conexión interna del equipo. Allí eliges el certificado y escribes el PIN.</p></li>
+            <li><h3>Vuelve firmado</h3><p>El navegador recibe el PDF firmado y te lo ofrece para descargar.</p></li>
+          </ol>
+        </div>
+
+        <div class="journey-map" aria-hidden="true">
+          <div class="machine">
+            <span class="machine-label">Tu ordenador</span>
+            <div class="room"><span>Navegador</span></div>
+            <div class="room"><span>AutoFirma</span></div>
+            <div class="wire"><span>127.0.0.1</span></div>
+            <div class="paper">
+              <i></i><i></i><i></i><i></i>
+              <b class="paper-seal"><svg viewBox="0 0 40 14"><path pathLength="1" d="M2 10C7 1 10 1 9 8s4-5 8-5-2 9 3 7 6-7 9-6-1 6 9 3"/></svg></b>
+            </div>
+          </div>
+          <p class="outside">Internet <span>El navegador bloquea cualquier envío de datos fuera de tu equipo</span></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Ayuda ============ -->
+    <section id="ayuda" class="help" aria-labelledby="helpTitle">
+      <h2 id="helpTitle">Dudas al firmar</h2>
+      <div class="questions">
+        <details open>
+          <summary>AutoFirma no se abre al pulsar el botón</summary>
+          <p>Comprueba que está instalada y que has aceptado el aviso del navegador para abrirla. Si el navegador pide permiso para acceder a aplicaciones de este dispositivo o a la red local, elige Permitir: es la conexión interna con AutoFirma.</p>
+          <p>Si sigue igual, abre AutoFirma y usa <strong>Herramientas, Restaurar instalación</strong>. Después reinicia el navegador.</p>
+        </details>
+        <details>
+          <summary>¿Vale lo mismo una firma visible que una invisible?</summary>
+          <p>Sí. La firma electrónica es la misma y va dentro del archivo. El sello solo añade un recuadro impreso en la página para que se vea a simple vista.</p>
+        </details>
+        <details>
+          <summary>¿Cómo compruebo que el PDF está bien firmado?</summary>
+          <p>Ábrelo en un lector de PDF que muestre el panel de firmas. También puedes usar <a href="https://valide.redsara.es/" target="_blank" rel="noopener noreferrer">VALIDe</a>, el servicio de validación de la Administración. Ten en cuenta que VALIDe sí recibe el documento que le envías.</p>
+        </details>
+        <details>
+          <summary>Mi lector muestra un aviso amarillo</summary>
+          <p>Suele indicar que el lector no tiene al día la lista europea de entidades de confianza. Actualízala en sus preferencias, en el apartado de identidades o listas de confianza, y vuelve a abrir el documento.</p>
+        </details>
+        <details>
+          <summary>¿Puedo añadir mi firma a un PDF ya firmado?</summary>
+          <p>Sí. Abre el PDF que te han enviado firmado y sigue los mismos pasos. Esta página entrega el archivo a AutoFirma sin modificarlo. Si el documento está certificado y no admite más firmas, AutoFirma te avisará.</p>
+        </details>
+        <details>
+          <summary>¿Funciona en el móvil?</summary>
+          <p>Puedes ver el documento, pero para firmar hace falta un ordenador con Windows, macOS o Linux. En el móvil, AutoFirma necesita un servidor intermedio y esta página no usa ninguno.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>firmar-pdf es software libre bajo la <a href="LICENSE">licencia europea EUPL 1.2</a>. Usa AutoScript, PDF.js y pdf-lib, cada uno con <a href="THIRD_PARTY.md">su propia licencia</a>.</p>
+    <p>Sin cuentas, sin cookies y sin estadísticas de uso. <a href="https://ko-fi.com/ltrullen" target="_blank" rel="noopener noreferrer">Invítame a un café</a> si te ha servido.</p>
+  </footer>
+
+  <!-- app.js es un script clásico a propósito: así también puede avisar si la página se abre como archivo. -->
+  <script src="vendor/pdf-lib.min.js" defer></script>
+  <script src="vendor/autoscript.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
