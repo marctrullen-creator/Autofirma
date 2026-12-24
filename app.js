@@ -37,7 +37,9 @@
   const SEAL_MIN = { w: 62, h: 25 };        // unos 22 × 9 mm
   const SEAL_MARGIN = 40;
   const DEFAULT_SEAL_TEXT = 'Firmado por {nombre}\nFecha: {fecha}';
-  const STATIC_JOURNEY = '(max-width: 820px), (max-height: 640px), (prefers-reduced-motion: reduce)';
+  const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+  const JOURNEY_CYCLE_MS = 16000;           // una vuelta completa del recorrido
+  const JOURNEY_BEATS = [0, 0.17, 0.4, 0.72]; // fracción de la vuelta en que empieza cada paso
 
   const $ = (id) => document.getElementById(id);
 
@@ -1085,75 +1087,153 @@
   // 10. Recorrido del documento (sección animada)
   // ======================================================================
 
+  /*
+   * Una vuelta dura JOURNEY_CYCLE_MS y se repite sin depender del scroll.
+   * Cada paso de la lista tiene su momento en la escena:
+   *   1. El navegador abre la hoja y la dibuja línea a línea.
+   *   2. Un cursor arrastra el recuadro del sello y aparecen sus tiradores.
+   *   3. La hoja viaja a AutoFirma: certificado, PIN, firma y marca de firmado.
+   *   4. Vuelve firmada, aparece la descarga y la hoja se desvanece.
+   * Aquí solo se calculan progresos de 0 a 1; styles.css decide cómo se ven.
+   * Se anima mientras la escena está a la vista y no se ha pausado. Con
+   * «reducir movimiento» se queda quieta en el final del viaje.
+   */
   function setupJourney() {
     const section = $('recorrido');
-    const paper = section.querySelector('.paper');
-    const beats = [...section.querySelectorAll('.beats li')];
-    const staticMode = window.matchMedia(STATIC_JOURNEY);
+    const scene = section.querySelector('.machine');
+    const list = section.querySelector('.beats');
+    const beats = [...list.children];
+    const toggle = $('journeyToggle');
+    const reducedMotion = window.matchMedia(REDUCED_MOTION);
+    const sceneVars = styleWriter(scene);
+    const listVars = styleWriter(list);
+    const MARKER_CENTER = 14;  // px desde el borde superior de cada paso hasta el centro de su marcador
+    let railStops = [0, 0.25, 0.5, 0.75, 1];
     let onScreen = false;
-    let shown = 0;
-    let frame = 0;
+    let paused = false;
+    let clock = 0;             // milisegundos dentro de la vuelta actual
     let lastTime = 0;
-    let activeBeat = 0;
+    let frame = 0;
+    let activeBeat = null;     // así la primera llamada a setBeat siempre pinta
 
-    const ramp = (value, from, to) => {
-      const t = clamp((value - from) / (to - from), 0, 1);
-      return t * t * (3 - 2 * t);
-    };
+    // La curva base del diseño frena al llegar; los viajes arrancan y frenan suave.
+    const easeOut = (x) => 1 - (1 - x) ** 5;  // equivale a cubic-bezier(0.22, 1, 0.36, 1)
+    const easeInOut = (x) => (x < 0.5 ? 4 * x ** 3 : 1 - (2 - 2 * x) ** 3 / 2);
+    const span = (t, from, to) => clamp((t - from) / (to - from), 0, 1);
+    const enter = (t, from, to) => easeOut(span(t, from, to));
+    const move = (t, from, to) => easeInOut(span(t, from, to));
+    /** Aparece entre a y b, se mantiene y desaparece entre c y d. */
+    const hold = (t, a, b, c, d) => enter(t, a, b) * (1 - enter(t, c, d));
 
-    function progress() {
-      const rect = section.getBoundingClientRect();
-      return clamp(-rect.top / Math.max(1, rect.height - window.innerHeight), 0, 1);
+    function setBeat(beat) {
+      if (beat === activeBeat) return;
+      beats.forEach((item, index) => {
+        item.classList.toggle('is-done', index < beat);
+        item.classList.toggle('is-active', index === beat);
+      });
+      activeBeat = beat;
     }
 
-    function paint(value) {
-      const travel = ramp(value, 0.46, 0.58) - ramp(value, 0.76, 0.9);
-      paper.style.setProperty('--travel', travel.toFixed(4));
-      paper.style.setProperty('--seal-in', ramp(value, 0.22, 0.32).toFixed(4));
-      paper.style.setProperty('--signed', ramp(value, 0.6, 0.72).toFixed(4));
-      const beat = value < 0.22 ? 0 : value < 0.46 ? 1 : value < 0.76 ? 2 : 3;
-      if (beat !== activeBeat) {
-        beats[activeBeat].classList.remove('is-active');
-        beats[beat].classList.add('is-active');
-        activeBeat = beat;
-      }
+    /** t va de 0 a 1 a lo largo de una vuelta. */
+    function paint(t) {
+      // 1. Abrir
+      sceneVars.set('--shown', hold(t, 0, 0.04, 0.95, 1));
+      sceneVars.set('--render', 4 * span(t, 0.04, 0.15));
+      // 2. Colocar el sello
+      sceneVars.set('--cursor', hold(t, 0.17, 0.21, 0.33, 0.37));
+      sceneVars.set('--drag', move(t, 0.22, 0.3));
+      sceneVars.set('--handles', hold(t, 0.3, 0.32, 0.4, 0.42));
+      // 3. Ida a AutoFirma y firma
+      sceneVars.set('--travel', move(t, 0.42, 0.5) - move(t, 0.74, 0.82));
+      sceneVars.set('--wire', hold(t, 0.41, 0.44, 0.8, 0.84));   // conexión abierta con AutoFirma
+      sceneVars.set('--busy', hold(t, 0.44, 0.47, 0.76, 0.8));
+      sceneVars.set('--dialog', hold(t, 0.51, 0.54, 0.61, 0.63));
+      sceneVars.set('--pin', 4 * span(t, 0.545, 0.6));
+      sceneVars.set('--signed', move(t, 0.63, 0.69));
+      sceneVars.set('--check', enter(t, 0.69, 0.71));
+      const ring = span(t, 0.69, 0.77);
+      sceneVars.set('--ring', easeOut(ring));
+      sceneVars.set('--ring-o', ring > 0 && ring < 1 ? 0.5 * (1 - ring) : 0);
+      // 4. Vuelta y descarga
+      sceneVars.set('--download', hold(t, 0.83, 0.86, 0.95, 1));
+
+      let beat = 0;
+      while (beat < JOURNEY_BEATS.length - 1 && t >= JOURNEY_BEATS[beat + 1]) beat += 1;
+      setBeat(beat);
+      const within = span(t, JOURNEY_BEATS[beat], JOURNEY_BEATS[beat + 1] ?? 1);
+      listVars.set('--rail', railStops[beat] + (railStops[beat + 1] - railStops[beat]) * within);
+      listVars.set('--rail-o', 1 - enter(t, 0.95, 1));
     }
 
-    // Suaviza el avance y se detiene al llegar, sin bucle permanente.
+    function paintAtRest() {
+      sceneVars.clear();       // los valores de styles.css son el final del viaje
+      listVars.clear();
+      setBeat(-1);
+    }
+
+    // El raíl va del marcador del primer paso al final del último
+    function measureRail() {
+      const top = beats[0].offsetTop + MARKER_CENTER;
+      const last = beats[beats.length - 1];
+      const height = Math.max(1, last.offsetTop + last.offsetHeight - top);
+      railStops = [...beats.map((item) => (item.offsetTop + MARKER_CENTER - top) / height), 1];
+      list.style.setProperty('--rail-h', `${Math.round(height)}px`);
+    }
+
     function tick(now) {
-      const elapsed = Math.min(100, now - (lastTime || now - 16));
+      // Al volver de otra pestaña sigue donde estaba, sin saltos
+      clock = (clock + Math.min(100, now - (lastTime || now))) % JOURNEY_CYCLE_MS;
       lastTime = now;
-      const target = progress();
-      shown += (target - shown) * (1 - Math.pow(0.84, elapsed / 16.667));
-      if (Math.abs(target - shown) < 0.0005) {
-        shown = target;
-        frame = 0;
+      paint(clock / JOURNEY_CYCLE_MS);
+      frame = requestAnimationFrame(tick);
+    }
+
+    function update() {
+      const moving = !reducedMotion.matches;
+      const run = moving && onScreen && !paused;
+      toggle.hidden = !moving;
+      if (run && !frame) {
         lastTime = 0;
-      } else {
         frame = requestAnimationFrame(tick);
-      }
-      paint(shown);
-    }
-
-    function wake() {
-      if (onScreen && !staticMode.matches && !frame) frame = requestAnimationFrame(tick);
-    }
-
-    function applyMode() {
-      if (staticMode.matches) {
+      } else if (!run && frame) {
         cancelAnimationFrame(frame);
         frame = 0;
-        paint(1);             // sello puesto y firmado, de vuelta en el navegador
-      } else {
-        shown = progress();
-        paint(shown);
       }
+      if (!moving) paintAtRest();
+      else if (!frame) paint(clock / JOURNEY_CYCLE_MS);
     }
 
-    new IntersectionObserver(([entry]) => { onScreen = entry.isIntersecting; wake(); }).observe(section);
-    window.addEventListener('scroll', wake, { passive: true });
-    staticMode.addEventListener('change', applyMode);
-    applyMode();
+    toggle.addEventListener('click', () => {
+      paused = !paused;
+      toggle.textContent = paused ? 'Reanudar animación' : 'Pausar animación';
+      update();
+    });
+    // Empieza cuando se ve buena parte de la escena, para no perderse el principio
+    new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting && entry.intersectionRatio >= 0.3;
+      update();
+    }, { threshold: [0, 0.3] }).observe(scene);
+    new ResizeObserver(measureRail).observe(list);
+    reducedMotion.addEventListener('change', update);
+    measureRail();
+    update();
+  }
+
+  /** Escribe variables CSS en un elemento solo cuando su valor cambia. */
+  function styleWriter(element) {
+    let written = {};
+    return {
+      set(name, value) {
+        const text = value.toFixed(4);
+        if (written[name] === text) return;
+        written[name] = text;
+        element.style.setProperty(name, text);
+      },
+      clear() {
+        for (const name of Object.keys(written)) element.style.removeProperty(name);
+        written = {};
+      },
+    };
   }
 
   // ======================================================================
